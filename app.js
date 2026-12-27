@@ -4,8 +4,38 @@ const IDB_NAME='CF_OT_DB_V2',IDB_STORE='orders';
 const SUPABASE_URL='https://hypzysgjpsgmzkztytsq.supabase.co';
 const SUPABASE_KEY='sb_publishable_8Ql_sMjbEAuYwbyoBQzZIA_LS7fJOq7';
 let otSession=null;
-async function otRefresh(){const raw=localStorage.getItem('CF_COT_SESSION');if(!raw)return false;try{const old=JSON.parse(raw);if(old.expires_at>Date.now()/1000+60){otSession=old;return true}const res=await fetch(SUPABASE_URL+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:{apikey:SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:old.refresh_token})});if(!res.ok)throw Error('Sesión vencida');const v=await res.json();otSession={...v,expires_at:Math.floor(Date.now()/1000)+v.expires_in};localStorage.setItem('CF_COT_SESSION',JSON.stringify(otSession));return true}catch(e){otSession=null;localStorage.removeItem('CF_COT_SESSION');return false}}
-async function otLogin(email,password){const res=await fetch(SUPABASE_URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify({email,password})});if(!res.ok)throw Error('Correo o contraseña incorrectos');const v=await res.json();otSession={...v,expires_at:Math.floor(Date.now()/1000)+v.expires_in};localStorage.setItem('CF_COT_SESSION',JSON.stringify(otSession))}
+// El acceso no depende de que haya espacio en localStorage.
+function cfReadSession(key){
+  let best=null;
+  for(const name of ['localStorage','sessionStorage']){
+    try{
+      const value=JSON.parse(globalThis[name].getItem(key)||'null');
+      if(value?.access_token&&value?.refresh_token&&(!best||Number(value.expires_at)>=Number(best.expires_at)))best=value;
+    }catch(e){console.warn('No se pudo leer la sesión',name,e.name)}
+  }
+  return best;
+}
+function cfStoreSession(key,value){
+  const token={access_token:value.access_token,refresh_token:value.refresh_token,expires_at:value.expires_at};
+  for(const name of ['localStorage','sessionStorage']){
+    try{globalThis[name].setItem(key,JSON.stringify(token));if(name==='localStorage'){try{globalThis.sessionStorage.removeItem(key)}catch(e){}}return true}
+    catch(e){console.warn('Sesión sin persistencia en',name,e.name)}
+  }
+  // Se conserva la sesión autenticada en memoria mientras esta página esté abierta.
+  return false;
+}
+function cfClearSession(key){
+  for(const name of ['localStorage','sessionStorage']){
+    try{globalThis[name].removeItem(key)}catch(e){console.warn('No se pudo limpiar la sesión',name,e.name)}
+  }
+}
+function cfChooseSession(memory,key){
+  const stored=cfReadSession(key);
+  return memory&&(!stored||Number(memory.expires_at)>=Number(stored.expires_at))?memory:stored;
+}
+
+async function otRefresh(){const old=cfChooseSession(otSession,'CF_COT_SESSION');if(!old)return false;try{if(old.expires_at>Date.now()/1000+60){otSession=old;return true}const res=await fetch(SUPABASE_URL+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:{apikey:SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:old.refresh_token})});if(!res.ok)throw Error('Sesión vencida');const v=await res.json();otSession={...v,expires_at:Math.floor(Date.now()/1000)+v.expires_in};cfStoreSession('CF_COT_SESSION',otSession);return true}catch(e){otSession=null;cfClearSession('CF_COT_SESSION');return false}}
+async function otLogin(email,password){const res=await fetch(SUPABASE_URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify({email,password})});if(!res.ok)throw Error('Correo o contraseña incorrectos');const v=await res.json();otSession={...v,expires_at:Math.floor(Date.now()/1000)+v.expires_in};cfStoreSession('CF_COT_SESSION',otSession)}
 async function otAuthGate(){const panel=document.createElement('div');panel.id='otAuthPanel';panel.style.cssText='position:fixed;inset:0;background:#111e;z-index:9999;display:grid;place-items:center;padding:20px';panel.innerHTML='<form id="otAuthForm" style="background:white;color:#111;padding:24px;border-radius:12px;max-width:380px;width:100%;display:grid;gap:12px"><h2>CERO FALLA · Acceso OT</h2><input id="otAuthEmail" type="email" autocomplete="username" placeholder="Correo electrónico" required style="padding:12px"><input id="otAuthPassword" type="password" autocomplete="current-password" placeholder="Contraseña" required style="padding:12px"><button type="submit">Ingresar</button><small id="otAuthError"></small></form>';document.body.append(panel);const status=document.createElement('small');status.id='otSyncStatus';status.textContent='☁ Sin conectar';document.querySelector('header').append(status);const ok=await otRefresh();if(ok){panel.style.display='none';status.textContent='☁ Sesión iniciada';return}await new Promise(resolve=>{$('#otAuthForm').onsubmit=async e=>{e.preventDefault();try{$('#otAuthError').textContent='Conectando…';await otLogin($('#otAuthEmail').value.trim(),$('#otAuthPassword').value);panel.style.display='none';status.textContent='☁ Sesión iniciada';resolve()}catch(err){$('#otAuthError').textContent=err.message}}})}
 async function cloudRequest(path,options={}){if(!await otRefresh())throw Error('Inicia sesión para sincronizar');const headers={apikey:SUPABASE_KEY,Authorization:'Bearer '+otSession.access_token,'Content-Type':'application/json',...(options.headers||{})};const r=await fetch(SUPABASE_URL+'/rest/v1/'+path,{...options,headers});if(!r.ok)throw new Error('Supabase '+r.status+': '+await r.text());if(r.status===204)return null;const t=await r.text();return t?JSON.parse(t):null}
 async function cloudPut(order){return cloudRequest('ordenes_trabajo?on_conflict=ot',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({ot:order.ot,datos:order,actualizado_en:new Date().toISOString()})})}
